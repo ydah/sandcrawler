@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reference Guide | sandcrawler</title>
+  <meta name="description" content="Read-only Ruby CLI for recovering files from Raspberry Pi Pico flash dumps, with FAT12/16/32 and UF2 support.">
+  <link rel="icon" href="../gem.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header>
+  <nav aria-label="Project">
+    <a class="brand" href="../"><img src="../gem.svg" width="36" height="36" alt="">sandcrawler</a>
+    <a href="https://github.com/ydah/sandcrawler">GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+</header>
+<main class="manual">
+  <aside><details open><summary>On this page</summary>
+<a href="#quick-start">Quick Start</a>
+<a href="#alternative-acquisition-routes">Alternative acquisition routes</a>
+<a href="#usage">Usage</a>
+<a href="#damaged-volumes">Damaged volumes</a>
+<a href="#results">Results</a>
+<a href="#troubleshooting">Troubleshooting</a>
+<a href="#documentation">Documentation</a>
+</details></aside>
+  <article>
+    <h1>Reference Guide</h1>
+    <p>Examples and options from the <a href="https://github.com/ydah/sandcrawler#readme">sandcrawler README on main</a>. Check the <a href="https://rubygems.org/gems/sandcrawler">published version</a> for release availability.</p>
+<h2 id="quick-start">Quick Start</h2>
+<h3>Recover an existing image</h3>
+<pre><code class="language-sh">sandcrawler scan ./dump.bin
+sandcrawler ls ./dump.bin --long --deleted
+sandcrawler extract ./dump.bin -o ./recovered --deleted --orphans
+</code></pre>
+<p>Use the same commands with a <code>.uf2</code> image. Recovered files go into <code>./recovered</code>; <a href="https://github.com/ydah/sandcrawler#results">the manifest and exit code</a> describe any incomplete or uncertain results.</p>
+<h3>Acquire a device in BOOTSEL</h3>
+<p>Prefer BOOTSEL acquisition, which does not need R2P2 to start. Hold BOOTSEL while connecting the board, then:</p>
+<pre><code class="language-sh">sandcrawler doctor
+sandcrawler dump -o ./rescue
+sandcrawler scan ./rescue/dump.bin
+sandcrawler ls ./rescue/dump.bin --long --deleted
+sandcrawler extract ./rescue/dump.bin -o ./rescue/out --deleted --orphans
+</code></pre>
+<p><code>auto -o ./rescue</code> offers interactive route selection and runs acquisition and extraction together.</p>
+<h3>How recovery works</h3>
+<ol>
+<li><strong>Preserve the source.</strong> Acquire a flash dump or work from an existing raw/UF2 image. Keep the original image after extraction.</li>
+<li><strong>Locate the filesystem.</strong> <code>scan</code> reports plausible FAT volumes with offsets and scores. <code>ls</code> and <code>extract</code> choose the highest-ranked candidate unless <code>--offset</code> selects another.</li>
+<li><strong>Extract and inspect.</strong> Save files into a separate directory, then inspect <code>manifest.json</code>, warnings, and any <code>.partial</code> files. Recovery assumptions are recorded alongside the results.</li>
+</ol>
+<p><code>dump</code> reads twice by default and compares SHA-256 hashes. If they differ, it reads once more and chooses the strict majority for each 4 KiB block. Every pass is retained. Blocks without a majority are listed in <code>dump.json</code> and cause exit code 5; producing an image does not imply its contents are reliable. <code>dump.bin</code> is made read-only and has a companion <code>dump.bin.sha256</code> file.</p>
+<p>Acquisition timeouts and failed reads</p>
+<p>Each picotool command has a 120-second timeout and a 1 MiB limit on each of stdout and stderr. If a failed save produced bytes, they are retained as <code>passN-all-failed.bin</code> or <code>passN-range-failed.bin</code> with an <code>acquisition_error</code> record and hash. Missing required hashes or acquisition metadata cause an integrity error.</p>
+<h2 id="alternative-acquisition-routes">Alternative acquisition routes</h2>
+<h3>Mounted volume</h3>
+<p>If BOOTSEL is unavailable and the mounted R2P2 volume is readable:</p>
+<pre><code class="language-sh">sandcrawler copy /mnt/r2p2 -o ./copied
+</code></pre>
+<p>Use a read-only mount (<code>mount -o ro</code> on Linux). Although Sandcrawler only reads the source, the operating system may write hidden metadata to writable removable volumes. Symlinks are skipped. Keep the destination outside the source volume.</p>
+<p>Detected file changes during copying produce <code>SOURCE_CHANGED</code> warnings and a partial-success result. Copying a running filesystem does not provide a consistent snapshot.</p>
+<h3>Serial shell</h3>
+<p>For a running R2P2 shell on CDC0:</p>
+<pre><code class="language-sh">sandcrawler serial --port /dev/ttyACM0 -o ./serial-copy
+</code></pre>
+<p>Without <code>--port</code>, the CLI lists candidates and asks for a selection. Choose the shell port, not debug or MIDI. Serial acquisition interrupts <code>app.rb</code>, enters IRB, probes APIs, and verifies hexadecimal chunks against a byte count and checksum. Session-specific marker tokens distinguish protocol responses from unrelated output. Failed transfers are retried up to three attempts. Device startup and unrelated running software can still alter flash; use BOOTSEL when possible.</p>
+<p>Serial transfer limits</p>
+<p>Serial requests have a 10-second idle timeout and a one-hour total deadline. Each request accepts at most 65,537 response records and 40 MiB of encoded responses, supporting files up to 16 MiB with the fixed 256-byte chunks. Incomplete listings, duplicate names, invalid frames, and oversized responses are rejected. These limits are built in; there are no CLI options to increase them.</p>
+<h2 id="usage">Usage</h2>
+<h3>Commands</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>doctor</code></td>
+<td>Check Ruby, picotool, USB access, and optional serial support</td>
+</tr>
+<tr>
+<td><code>dump -o DIR</code></td>
+<td>Read flash; <code>--passes N</code> sets the initial read count (default 2)</td>
+</tr>
+<tr>
+<td><code>scan IMAGE</code></td>
+<td>Rank FAT candidates in raw or UF2 images</td>
+</tr>
+<tr>
+<td><code>ls IMAGE</code></td>
+<td>List files; <code>--long</code> adds metadata, <code>--deleted</code> includes deleted entries</td>
+</tr>
+<tr>
+<td><code>extract IMAGE -o DIR</code></td>
+<td>Extract files; <code>--deleted</code>, <code>--orphans</code>, and <code>--carve</code> enable recovery</td>
+</tr>
+<tr>
+<td><code>copy MOUNTPOINT -o DIR</code></td>
+<td>Copy a mounted volume with hashes</td>
+</tr>
+<tr>
+<td><code>serial -o DIR [--port PORT]</code></td>
+<td>Copy through the R2P2 shell</td>
+</tr>
+<tr>
+<td><code>auto -o DIR</code></td>
+<td>Choose a route interactively</td>
+</tr>
+</tbody>
+</table>
+<p><code>--help</code> lists options. <code>--json</code> emits machine-readable results, <code>--verbose</code> adds diagnostics, and <code>--quiet</code> suppresses routine progress. <code>--force</code> permits a nonempty destination; use a new output directory to preserve earlier recovery results unchanged.</p>
+<h3>Image options</h3>
+<table>
+<thead>
+<tr>
+<th>Image option</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--offset N</code></td>
+<td>Volume byte offset, decimal or <code>0x</code> hexadecimal</td>
+</tr>
+<tr>
+<td><code>--fat 1</code> / <code>--fat 2</code></td>
+<td>Force a FAT copy; otherwise erased sectors may fall back to the other copy</td>
+</tr>
+<tr>
+<td><code>--codepage NAME</code></td>
+<td>Short filename encoding (default <code>IBM437</code>; for example <code>CP932</code>)</td>
+</tr>
+<tr>
+<td><code>--reference-image FILE</code></td>
+<td>Borrow geometry from a healthy image with the same firmware and layout</td>
+</tr>
+<tr>
+<td><code>--geometry KEY=VALUE,...</code></td>
+<td>Supply geometry when the boot sector is damaged</td>
+</tr>
+</tbody>
+</table>
+<h2 id="damaged-volumes">Damaged volumes</h2>
+<p>Try a healthy reference dump from a <strong>separate test board</strong> with the same firmware and flash layout:</p>
+<pre><code class="language-sh">sandcrawler extract broken.bin -o ./with-reference --reference-image healthy.bin
+</code></pre>
+<p>Manual geometry and backup boot sectors</p>
+<p>Manual geometry requires <code>bps</code> (bytes per sector), <code>spc</code> (sectors per cluster), <code>rsvd</code> (reserved sectors), <code>fats</code> (copy count), <code>fatsz</code> (sectors per FAT), and <code>root</code> (FAT12/16 root entry count, or zero for FAT32). Optional keys are <code>offset</code> (byte offset), <code>total</code> or <code>totsec</code> (total sectors, otherwise inferred from remaining image size), <code>root_cluster</code> (FAT32, default 2), and <code>media</code> (default 248). The following values are illustrative; substitute measured geometry:</p>
+<pre><code class="language-sh">sandcrawler extract broken.bin -o ./manual \
+  --geometry bps=4096,spc=1,rsvd=1,fats=2,fatsz=1,root=128,total=256,offset=0x100000
+</code></pre>
+<p>Missing fields, duplicate keys, conflicting <code>total</code>/<code>totsec</code>, and invalid geometry produce usage error 2. When a FAT32 backup boot sector has matching FAT copies and a plausible root entry, detection can recover the volume's original offset and records a <code>BACKUP_BOOT_SECTOR</code> warning.</p>
+<pre><code class="language-sh">sandcrawler extract broken.bin -o ./carved --carve
+</code></pre>
+<p>With no readable volume, <code>--carve</code> searches the whole image. Deleted-file recovery assumes consecutive free clusters and stops before allocated data. Original fragmentation and overwritten bytes cannot be reconstructed reliably. Orphan chains have no authoritative filename or length, so final clusters can include padding. Carving groups adjacent valid UTF-8 blocks with at least 95% printable characters; it cannot establish file boundaries or recover arbitrary binaries. Inspect every recovery result.</p>
+<h2 id="results">Results</h2>
+<pre><code class="language-text">out/
+  files/           live files; .partial suffix when incomplete
+  deleted/         best-effort undeleted files
+  lost+found/      unreferenced chains
+  carved/          text fragments
+  manifest.json    provenance, paths, hashes, statuses, warnings
+  sandcrawler.log  diagnostics
+</code></pre>
+<p>The manifest records the source image's SHA-256 and size, geometry and FAT selection, original names, safe output paths, hashes, timestamps, attributes, and warnings. Its <code>directories</code> list also records directory metadata and creation failures. Invalid FAT timestamps are <code>null</code>. Unsafe path components, Windows reserved names, and case-insensitive collisions are renamed; original names remain in the manifest. Invalid UTF-8 path and name bytes are preserved in companion <code>_hex</code> fields. Console diagnostics escape control characters.</p>
+<p><code>ok</code> means no read/structure error was detected, not that historical contents are proven intact. <code>truncated</code> and <code>chain_error</code> identify incomplete or broken chains; <code>suspect_erased</code> identifies all-<code>0xFF</code> clusters. <code>read_error</code> records an unreadable file or carving block; readable prefixes are preserved and other files or blocks are still attempted. Recovery warnings explain assumptions. Keep the source image after extraction.</p>
+<p>Extraction rechecks the image and any reference image against their original SHA-256 hashes before finishing. A changed or unreadable input produces <code>SOURCE_CHANGED</code> and exit code 5; recovered files and the failure manifest remain available for inspection.</p>
+<table>
+<thead>
+<tr>
+<th>Exit code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Success</td>
+</tr>
+<tr>
+<td>1</td>
+<td>General error</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Invalid usage</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Device unavailable</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Partial success; inspect statuses and warnings</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Integrity error, including unresolved dump disagreement or changed extraction input</td>
+</tr>
+</tbody>
+</table>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Next step</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No device</td>
+<td>Check BOOTSEL, a data-capable cable, and USB permissions; Linux may need picotool's udev rules</td>
+</tr>
+<tr>
+<td>Different dump hashes</td>
+<td>Connect directly without a hub, retain all passes, and inspect unstable blocks</td>
+</tr>
+<tr>
+<td>No FAT candidate</td>
+<td>Check the offset, use matching reference geometry, then try carving</td>
+</tr>
+<tr>
+<td>Garbled short filename</td>
+<td>Try the firmware's code page, such as <code>CP932</code></td>
+</tr>
+<tr>
+<td>Partial files</td>
+<td>Inspect <code>lost+found/</code> and <code>carved/</code>; keep the original image</td>
+</tr>
+<tr>
+<td>Serial timeout / unsupported API</td>
+<td>Check CDC0 and firmware/VM details; use BOOTSEL if available</td>
+</tr>
+</tbody>
+</table>
+<h2 id="documentation">Documentation</h2>
+<table>
+<thead>
+<tr>
+<th>Guide</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/ydah/sandcrawler/blob/main/docs/verification.md">Software verification</a></td>
+<td>Requirement coverage, adversarial cases, and recorded test environments</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/sandcrawler/blob/main/docs/findings.md">Hardware checklist</a></td>
+<td>Measurements required to validate a board, firmware, and VM combination</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/sandcrawler/blob/main/docs/releasing.md">Release procedure</a></td>
+<td>Build, package, and publication checks</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/sandcrawler/blob/main/CHANGELOG.md">Changelog</a></td>
+<td>Release history and unreleased changes</td>
+</tr>
+</tbody>
+</table>
+<p>Hardware acceptance is separate from image tests. Complete the hardware checklist before claiming a board/firmware/VM combination is validated.</p>
+  </article>
+</main>
+<footer>
+  <a href="https://rubygems.org/gems/sandcrawler">RubyGems</a>
+  <a href="https://github.com/ydah/sandcrawler#readme">README</a>
+  <a href="https://github.com/ydah/sandcrawler/issues">Issues</a>
+</footer>
+</body>
+</html>
